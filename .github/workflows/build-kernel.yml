@@ -39,6 +39,25 @@ jobs:
           free -h
           nproc
 
+      - name: Add swap for the LTO link
+        shell: bash
+        run: |
+          set -euo pipefail
+          AVAIL_KB=$(df --output=avail -k / | tail -n 1)
+          SWAP_KB=8388608
+          if [ "$AVAIL_KB" -lt 12582912 ]; then
+            SWAP_KB=$(( (AVAIL_KB - 4194304) / 2 ))
+          fi
+          if [ "$SWAP_KB" -lt 1048576 ]; then
+            echo "ERROR: less than 1 GiB of disk left for swap; aborting" >&2
+            exit 1
+          fi
+          sudo fallocate -l "${SWAP_KB}K" /swapfile
+          sudo chmod 600 /swapfile
+          sudo mkswap /swapfile
+          sudo swapon /swapfile
+          free -h
+
       - name: Download clang-r383902 (clang 11) toolchain
         shell: bash
         run: |
@@ -64,11 +83,15 @@ jobs:
             out/.config arch/arm64/configs/xiaomi/cereus.config
           make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 \
             CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
+          grep -E '^CONFIG_DEBUG_INFO=|^# CONFIG_DEBUG_INFO is not set' out/.config
 
       - name: Compile kernel
         shell: bash
         run: |
           set -euo pipefail
+          df -h /
+          free -h
+          nproc
           make -j"$(nproc)" O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 \
             CROSS_COMPILE=aarch64-linux-gnu- \
             KCFLAGS="-Wno-unknown-warning-option" \
