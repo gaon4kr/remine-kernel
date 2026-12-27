@@ -43,6 +43,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # /swapfile is the runner's own active swap; fallocate on it fails
+          # with ETXTBSY. Use a separate file so the existing swap stays.
+          SWAPFILE=/swapfile-lto
           AVAIL_KB=$(df --output=avail -k / | tail -n 1)
           SWAP_KB=8388608
           if [ "$AVAIL_KB" -lt 12582912 ]; then
@@ -52,10 +55,10 @@ jobs:
             echo "ERROR: less than 1 GiB of disk left for swap; aborting" >&2
             exit 1
           fi
-          sudo fallocate -l "${SWAP_KB}K" /swapfile
-          sudo chmod 600 /swapfile
-          sudo mkswap /swapfile
-          sudo swapon /swapfile
+          sudo fallocate -l "${SWAP_KB}K" "$SWAPFILE"
+          sudo chmod 600 "$SWAPFILE"
+          sudo mkswap "$SWAPFILE"
+          sudo swapon "$SWAPFILE"
           free -h
 
       - name: Download clang-r383902 (clang 11) toolchain
