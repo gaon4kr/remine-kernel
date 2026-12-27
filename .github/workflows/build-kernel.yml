@@ -1,0 +1,118 @@
+name: Build Kernel
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - "**"
+    paths-ignore:
+      - "**.md"
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout kernel source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            bc bison build-essential ccache cpio curl flex \
+            git libelf-dev libncurses-dev libssl-dev unzip zip \
+            liblz4-tool zstd device-tree-compiler \
+            gcc-aarch64-linux-gnu gcc-arm-linux-gnueabihf
+
+      - name: Download clang-r383902 (clang 11) toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          TC="$GITHUB_WORKSPACE/toolchains"
+          mkdir -p "$TC"
+          git clone --depth=1 -b 10.0 \
+            https://github.com/crdroidandroid/android_prebuilts_clang_host_linux-x86_clang-6443078 \
+            "$TC/clang"
+          test -x "$TC/clang/bin/clang"
+          test -x "$TC/clang/bin/ld.lld"
+          echo "$TC/clang/bin" >> "$GITHUB_PATH"
+          "$TC/clang/bin/clang" --version
+
+      - name: Configure (mt6765_defconfig + cereus fragment)
+        shell: bash
+        run: |
+          set -euo pipefail
+          make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 \
+            CROSS_COMPILE=aarch64-linux-gnu- \
+            mt6765_defconfig
+          scripts/kconfig/merge_config.sh -m -O out \
+            out/.config arch/arm64/configs/xiaomi/cereus.config
+          make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 \
+            CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
+
+      - name: Compile kernel
+        shell: bash
+        run: |
+          set -euo pipefail
+          make -j"$(nproc)" O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 \
+            CROSS_COMPILE=aarch64-linux-gnu- \
+            2>&1 | tee build.log
+
+      - name: Package flashable AnyKernel3 zip
+        if: success()
+        shell: bash
+        run: |
+          set -euo pipefail
+          AK="$RUNNER_TEMP/AnyKernel3"
+          git clone --depth=1 https://github.com/osm0sis/AnyKernel3 "$AK"
+          rm -rf "$AK/.git"
+          if [ -f out/arch/arm64/boot/Image.gz-dtb ]; then
+            cp out/arch/arm64/boot/Image.gz-dtb "$AK/Image.gz-dtb"
+          elif [ -f out/arch/arm64/boot/Image.gz ]; then
+            cp out/arch/arm64/boot/Image.gz "$AK/Image.gz"
+          elif [ -f out/arch/arm64/boot/Image ]; then
+            cp out/arch/arm64/boot/Image "$AK/Image"
+          else
+            echo "ERROR: no kernel image produced" >&2; exit 1
+          fi
+          cp scripts/anykernel.sh "$AK/anykernel.sh"
+          (cd "$AK" && zip -q -r "$GITHUB_WORKSPACE/RemineKernel-flashable.zip" .)
+          ls -l "$GITHUB_WORKSPACE/RemineKernel-flashable.zip"
+
+      - name: Show build errors
+        if: failure()
+        shell: bash
+        run: |
+          if [ -f build.log ]; then
+            echo "=== Compiler and make errors ==="
+            grep -n -B 8 -A 12 -E \
+              'error:|fatal error:|undefined reference|No rule to make target|Error [0-9]+' \
+              build.log | tail -n 250 || true
+            echo "=== Last 150 log lines ==="
+            tail -n 150 build.log
+          else
+            echo "build.log not created; failure during configuration."
+          fi
+
+      - name: Upload kernel image and build log
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: kernel-build
+          if-no-files-found: warn
+          path: |
+            out/arch/arm64/boot/Image.gz-dtb
+            out/arch/arm64/boot/Image.gz
+            out/arch/arm64/boot/Image
+            build.log
+
+      - name: Upload flashable AnyKernel3 zip
+        uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: RemineKernel-flashable
+          if-no-files-found: error
+          path: RemineKernel-flashable.zip
